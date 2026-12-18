@@ -1,1 +1,22 @@
-
+name: Build OVERDROP
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+  packages: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}:latest"
+          docker build --platform linux/amd64 -t "$image" .
+          docker push "$image"
