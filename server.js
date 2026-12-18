@@ -186,12 +186,21 @@ function resolve(r){
     return {...profile(p),place:i+1,score:p.score,delta};
   });
   db.online.sort((a,b)=>b.rp-a.rp||b.wins-a.wins);db.online.splice(500);changed();
+  if(last)last.reportedScore=last.score;
   broadcast(r,{t:'race_result',standings,rpChanges:standings.map(({slot,delta})=>({slot,delta})),winnerSlot:sorted[0].slot,canContinueRecord:!!last});
+}
+function winnerDistance(p){
+  p.reportedScore=p.score;
+  for(const q of p.room.players){
+    if(q!==p && q.ws?.player===q)
+      send(q.ws,{t:'winner_distance',slot:p.slot,score:p.score,live:p.alive});
+  }
 }
 function out(p){
   if(!p.alive)return;
   const r=p.room;
   p.alive=false;p.flags&=~1;p.order=++r.order;
+  if(r.state==='finished')return winnerDistance(p);
   broadcast(r,{t:'player_out',slot:p.slot,name:p.name,score:p.score,aliveCount:r.players.filter(x=>x.alive).length});
   resolve(r);
 }
@@ -202,7 +211,7 @@ function leave(ws){
   ws.player=null;p.ws=null;
   if(ids.get(p.id)===ws)ids.delete(p.id);
   if(r.state==='waiting'){r.players.splice(r.players.indexOf(p),1);lobby(r)}
-  else if(r.state!=='finished')out(p);
+  else out(p);
 }
 
 function join(ws,m){
@@ -227,11 +236,13 @@ function join(ws,m){
 function telemetry(p,b){
   const z=b.readFloatLE(6),elapsed=(Date.now()-p.room.goAt)/1000;
   if(!Number.isFinite(z)||-z>2+elapsed*78+45||z>2){
+    if(p.room.state==='finished')return out(p);
     p.dq=true;p.score=0;error(p.ws,'DISQUALIFIED');return out(p);
   }
   p.last=Date.now();p.x=b.readInt16LE(2)/100;p.y=b.readInt16LE(4)/10;
   p.z=z;p.vx=b.readInt16LE(10)/50;p.speed=b.readUInt16LE(12)/100;
   p.score=Math.min(b.readUInt16LE(14),Math.max(0,Math.floor((-z-2)/5.2+.001)));
+  if(p.room.state==='finished')p.score=Math.max(p.score,p.reportedScore);
   p.flags=b[1];
   if(!(p.flags&1))out(p);
   else if(p.room.line&&p.score>p.room.line.score)resolve(p.room);
@@ -252,7 +263,7 @@ function handle(ws,raw,binary){
   const p=ws.player,r=p?.room;
   if(binary){
     if(raw.length!==20||raw[0]!==1)return error(ws,'BAD_PACKET');
-    if(p?.alive&&r.state==='racing')telemetry(p,raw);
+    if(p?.alive&&(r.state==='racing'||r.state==='finished'))telemetry(p,raw);
     return;
   }
   const m=JSON.parse(raw);
@@ -273,7 +284,7 @@ function handle(ws,raw,binary){
     p.name=tag(m.name);return lobby(r);
   }
   if(m.t==='host_start'&&r.code&&r.players[0]===p)return start(r);
-  if(!p.alive||r.state!=='racing')return;
+  if(!p.alive||(r.state!=='racing'&&!(r.state==='finished'&&m.t==='crash')))return;
   if(m.t==='shield_break'&&Date.now()-(p.fx||0)>500){
     p.fx=Date.now();
     for(const q of r.players)if(q!==p)send(q.ws,{t:'rival_fx',fx:'shield',slot:p.slot,x:p.x,y:p.y,z:p.z});
@@ -319,7 +330,8 @@ setInterval(()=>{
   const now=Date.now();
   for(const ws of sockets){
     const p=ws.player;
-    if((ws.awaiting&&now-ws.awaiting>10000)||(p?.alive&&p.room.state==='racing'&&now-p.last>5000)){
+    if(p?.alive&&p.room.state==='finished'&&p.score!==p.reportedScore)winnerDistance(p);
+    if((ws.awaiting&&now-ws.awaiting>10000)||(p?.alive&&p.room.goAt&&now-p.last>5000)){
       leave(ws);ws.terminate();
     }else if(now>=ws.nextPing&&ws.readyState===1){
       ws.awaiting=now;ws.nextPing=now+20000;ws.ping();

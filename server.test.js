@@ -44,6 +44,7 @@ test('UTC archive, boards, private and public rooms, race and rematch',{timeout:
     const c=new WebSocket(base.replace('http','ws')+'/ws');clients.push(c);
     const queue=[];
     c.on('message',(buf,binary)=>queue.push(binary?{t:'snapshot',buf}:JSON.parse(buf)));
+    c.has=type=>queue.some(m=>m.t===type);
     c.msg=(t,extra)=>c.send(JSON.stringify({t,id:id(i),name:'ACE'+i,...extra}));
     c.take=async(type,condition=()=>true)=>{
       const end=Date.now()+16000;
@@ -78,7 +79,12 @@ test('UTC archive, boards, private and public rooms, race and rematch',{timeout:
   const result=await b.take('race_result');
   assert.equal(result.winnerSlot,1);assert.equal(result.canContinueRecord,true);
   assert.deepEqual(result.standings.map(row=>row.delta),[15,2]);
-  b.move(30);assert.equal((await post(30)).monthBoard[0].score,30);
+  await wait(600);
+  b.move(30);
+  assert.deepEqual(await a.take('winner_distance'),{t:'winner_distance',slot:1,score:30,live:true});
+  b.move(31);b.msg('crash');
+  assert.equal((await a.take('winner_distance',m=>!m.live)).score,31);
+  assert.equal((await post(30)).monthBoard[0].score,30);
   a.msg('back_room');await a.take('lobby',m=>m.code===code&&m.players.length===1);
   b.msg('back_room');await b.take('lobby',m=>m.code===code&&m.players.length===2);
   await c.take('go');c.move(4);d.move(3);c.msg('crash');await d.take('win_line');d.msg('crash');
@@ -109,4 +115,11 @@ test('UTC archive, boards, private and public rooms, race and rematch',{timeout:
   const ranked=await six[0].take('race_result');
   assert.deepEqual(ranked.standings.map(row=>row.delta),[35,17,4,2,2,0]);
   assert.equal(ranked.standings[0].wins,1);
+  six[1].msg('next_race');await six[1].take('lobby',m=>m.players.length===1&&m.deadline===0&&m.players[0].name==='ACE6');
+  six[2].msg('leave');six[2].msg('ping');await six[2].take('pong');
+  six[0].move(24);await six[3].take('winner_distance',m=>m.live&&m.score===24);
+  six[0].msg('leave');await six[3].take('winner_distance',m=>!m.live&&m.score===24);
+  for(const s of [six[1],six[2]]){
+    s.msg('ping');await s.take('pong');assert.equal(s.has('winner_distance'),false);
+  }
 });
