@@ -157,25 +157,28 @@ function start(r){
   const players=r.players.map(p=>({...profile(p),x:p.x}));
   broadcast(r,{t:'start_countdown',seed,countdownMs:3000,serverNow:Date.now(),players});
 }
+const MIN_RP_DISTANCE=20;
 function resolve(r){
   if(r.state!=='racing')return;
   const live=r.players.filter(p=>p.alive);
   if(live.length>1)return;
   const sorted=r.players.slice().sort((a,b)=>b.score-a.score||(b.order||0)-(a.order||0));
   const last=live[0],bestOut=sorted.find(p=>!p.alive);
-  if(last && last.score<=bestOut.score){
-    if(!r.line){
+  if(last){
+    // Keep spectator snapshots running until both the lead and RP threshold are secured.
+    r.winAt=Math.max(MIN_RP_DISTANCE,bestOut.score+1);
+    if(last.score<=bestOut.score&&!r.line){
       r.line=bestOut;
       broadcast(r,{t:'win_line',targetScore:bestOut.score,x:bestOut.x,y:bestOut.y,z:bestOut.z});
     }
-    return;
+    if(last.score<r.winAt)return;
   }
   // An unpassed line belongs to its original holder, even on an exact tie.
   if(!last && r.line && sorted[0].score===r.line.score){
     sorted.splice(sorted.indexOf(r.line),1);sorted.unshift(r.line);
   }
   r.state='finished';rooms.delete(r);calendar();
-  const n=sorted.length,eligible=sorted[0].score>=20;
+  const n=sorted.length,eligible=sorted[0].score>=MIN_RP_DISTANCE;
   const standings=sorted.map((p,i)=>{
     const delta=!eligible||p.dq?0:i===0?10+(n-1)*5:i===1&&n>=3?5+(n-2)*3:i===2&&n>=4?4:2;
     if(delta){
@@ -245,7 +248,7 @@ function telemetry(p,b){
   if(p.room.state==='finished')p.score=Math.max(p.score,p.reportedScore);
   p.flags=b[1];
   if(!(p.flags&1))out(p);
-  else if(p.room.line&&p.score>p.room.line.score)resolve(p.room);
+  else if(p.room.winAt && p.score>=p.room.winAt)resolve(p.room);
 }
 function snapshot(r,now){
   const b=Buffer.alloc(6+16*r.players.length);
